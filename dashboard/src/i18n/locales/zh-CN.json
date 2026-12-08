@@ -50,7 +50,8 @@
     "errorGeneric": "发生错误",
     "unknownError": "未知错误",
     "retry": "重试",
-    "copyFailed": "无法复制到剪贴板"
+    "copyFailed": "无法复制到剪贴板",
+    "noDashboardAccess": "此 API 密钥已被禁止访问所有仪表板页面。"
   },
   "theme": {
     "light": "浅色",
@@ -220,6 +221,13 @@
     "today": "今天",
     "switchSession": "切换会话",
     "searchMessages": "搜索消息",
+    "alerts": {
+      "toggle": "此会话的新消息提醒",
+      "blocked": "此网站的通知已被屏蔽，因此只会播放提示音。请在浏览器的网站设置中允许通知，以查看是谁发来的消息。",
+      "unsupported": "此浏览器无法显示通知，因此只会播放提示音。",
+      "insecure": "浏览器通知需要通过 HTTPS 或在 localhost 上打开仪表盘，因此只会播放提示音。"
+    },
+    "tooManySubscriptions": "部分实时更新和提醒缺失：此密钥允许的聊天列表对单个连接来说过长。请缩短列表，或关闭其他会话的提醒。",
     "clearSearch": "清除搜索",
     "filters": {
       "label": "筛选聊天",
@@ -388,6 +396,7 @@
     "connecting": "正在连接...",
     "invalidKey": "API 密钥无效",
     "connectionError": "无法连接到服务器。请重试。",
+    "sessionNotKept": "密钥已通过验证，但此浏览器没有保存会话 Cookie。仪表盘与 API 必须属于同一站点，或者部署在同一源（origin）下。",
     "help": "需要帮助？",
     "viewDocs": "查看文档",
     "footer": "由 Yudhi Armyndharis 和 OpenWA 社区用 ❤️ 打造",
@@ -497,7 +506,8 @@
       "preparing": "正在准备 QR 码...",
       "showQr": "显示 QR",
       "loading": "正在加载...",
-      "scanToConnect": "扫描 QR 码以连接"
+      "scanToConnect": "扫描 QR 码以连接",
+      "refused": "QR 码不可用"
     },
     "details": {
       "title": "会话详情",
@@ -710,6 +720,7 @@
       "presence.update": "已订阅的聊天上线、正在输入或下线时",
       "event.response": "嘉宾回复 WhatsApp 活动邀请时（参加、不参加、可能参加）（仅 Baileys）",
       "poll.vote": "有人在投票中选择或取消选项时",
+      "chat.update": "聊天被设为静音、取消静音、归档或取消归档时",
       "group.join": "有成员加入或被添加到群组时",
       "group.leave": "有成员退出或被移出群组时",
       "group.update": "群组名称、描述或设置变化时",
@@ -800,6 +811,16 @@
     "sessionSelect": "会话"
   },
   "apiKeys": {
+    "capabilities": {
+      "accessLabel": "权限访问",
+      "label": "已封禁权限",
+      "hint": "留空 = 不封禁任何权限",
+      "blockAll": "全部封禁",
+      "clearAll": "全部清除",
+      "inherited": "无法移除从当前 API 密钥继承的限制。",
+      "selfLocked": "正在使用的 API 密钥无法更改自身限制。",
+      "unknownStored": "此密钥已被封禁所有权限：其保存的列表包含此版本无法识别的名称（{{names}}）。保存对此列表的更改会将其替换为此处显示的权限；其他修改会保留原列表。"
+    },
     "title": "API 密钥",
     "subtitle": "管理用于认证和访问控制的 API 密钥",
     "createBtn": "创建 API 密钥",
@@ -864,13 +885,16 @@
       "restricted": "已选 {{count}} 个",
       "save": "保存",
       "choose": "选择会话",
-      "leaveAll": "保留为全部会话"
+      "leaveAll": "保留为全部会话",
+      "tooMany": "会话过多（{{count}}）：一个密钥最多可列出 {{max}} 个。",
+      "invalid": "不是密钥可以包含的会话 ID：{{value}}。请取消勾选。"
     },
     "edit": {
       "title": "编辑密钥访问权限",
       "signedIn": "此仪表板正使用该密钥登录。更改其角色、IP 地址、聊天或过期时间可能会使你退出登录。"
     },
     "restrictions": {
+      "capabilities": "{{count}} 项封禁",
       "none": "无",
       "ips": "IP：{{count}}",
       "chats": "聊天：{{count}}",
@@ -880,7 +904,12 @@
     "ips": {
       "label": "允许的 IP 地址（可选）",
       "hint": "每行一个 IP 地址或 CIDR 范围。留空则接受任意地址。",
-      "invalid": "不是 IPv4 地址或 CIDR 范围：{{value}}"
+      "invalid": "不是 IPv4 地址或 CIDR 范围：{{value}}",
+      "ownCreateHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。留空则沿用该列表。",
+      "ownCreateNamedHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。该列表超出新密钥可沿用的长度，因此此栏不能留空。",
+      "ownEditHint": "每行一个 IP 地址或 CIDR 范围，须在当前 API 密钥的列表之内。此密钥的列表不能留空。",
+      "outsideOwn": "不在当前 API 密钥的列表之内：{{value}}",
+      "tooMany": "IP 地址和范围过多（{{count}}）：一个密钥最多可列出 {{max}} 个。"
     },
     "chats": {
       "label": "聊天访问（可选）",
@@ -893,7 +922,10 @@
       "label": "过期时间（可选）",
       "hint": "使用此浏览器的时区。留空则密钥永不过期。",
       "clear": "移除过期时间",
-      "invalid": "请填写不晚于 9999 年的完整日期和时间，或清空此字段使密钥永不过期。"
+      "invalid": "请填写不晚于 9999 年的完整日期和时间，或清空此字段使密钥永不过期。",
+      "ownCreateHint": "使用此浏览器的时区，不得晚于当前 API 密钥的过期时间。留空则沿用该过期时间。",
+      "ownEditHint": "使用此浏览器的时区，不得晚于当前 API 密钥的过期时间。无法移除此密钥的过期时间。",
+      "ownInvalid": "请填写不晚于当前 API 密钥过期时间的完整日期和时间。"
     }
   },
   "logs": {
@@ -1290,11 +1322,13 @@
       "exportFailed": "无法导出数据",
       "exportPartialTitle": "备份缺少部分媒体",
       "exportPartial": "{{count}} 个附件超出了导出的媒体容量上限，已保存为占位符。消息可以恢复，但其媒体无法恢复。",
+      "exportIncomplete": "下载在备份完成之前就结束了，因此未保存任何内容。请重试。",
       "importFailed": "无法导入数据",
       "importOk": "数据已导入",
       "importConfirm": "导入操作将用备份数据替换（REPLACE）当前所有数据（{{rows}} 行）。此操作无法撤销。是否继续？",
       "invalidFile": "该文件不是有效的 OpenWA 数据备份。",
-      "importTooLarge": "备份超出请求大小限制。请在服务器上调高 BODY_SIZE_LIMIT 后重试。"
+      "importTooLarge": "备份超出请求大小限制。请在服务器上调高 BODY_SIZE_LIMIT 后重试。",
+      "importStopped": "导入期间服务器已停止，导入已回滚，数据未发生变化。服务器恢复运行后，请重新导入同一文件。"
     },
     "statusLoadError": "无法加载当前基础设施状态。请刷新重试。",
     "configLoadError": "无法加载已保存的配置，因此无法在此编辑。请刷新重试。"

@@ -50,7 +50,8 @@
     "errorGeneric": "Terjadi kesalahan",
     "unknownError": "Kesalahan tidak diketahui",
     "retry": "Coba lagi",
-    "copyFailed": "Tidak dapat menyalin ke papan klip"
+    "copyFailed": "Tidak dapat menyalin ke papan klip",
+    "noDashboardAccess": "Kunci API ini diblokir dari semua halaman dasbor."
   },
   "theme": {
     "light": "Terang",
@@ -220,6 +221,13 @@
     "today": "Hari ini",
     "switchSession": "Ganti sesi",
     "searchMessages": "Cari pesan",
+    "alerts": {
+      "toggle": "Peringatan pesan baru untuk sesi ini",
+      "blocked": "Notifikasi diblokir untuk situs ini, jadi hanya suara yang diputar. Izinkan di pengaturan situs pada browser untuk melihat siapa yang menulis.",
+      "unsupported": "Browser ini tidak dapat menampilkan notifikasi, jadi hanya suara yang diputar.",
+      "insecure": "Notifikasi browser memerlukan dasbor melalui HTTPS atau di localhost, jadi hanya suara yang diputar."
+    },
+    "tooManySubscriptions": "Sebagian pembaruan langsung dan peringatan tidak sampai: daftar obrolan yang diizinkan untuk kunci ini terlalu panjang untuk satu koneksi. Persingkat daftarnya, atau matikan peringatan untuk sesi lain.",
     "clearSearch": "Hapus pencarian",
     "filters": {
       "label": "Filter obrolan",
@@ -388,6 +396,7 @@
     "connecting": "Menghubungkan...",
     "invalidKey": "Kunci API tidak valid",
     "connectionError": "Tidak dapat terhubung ke server. Silakan coba lagi.",
+    "sessionNotKept": "Kunci diterima, tetapi browser ini tidak menyimpan cookie sesi. Dasbor dan API harus berada di situs yang sama, atau disajikan dari origin yang sama.",
     "help": "Butuh bantuan?",
     "viewDocs": "Lihat Dokumentasi",
     "footer": "Dibuat dengan ❤️ oleh Yudhi Armyndharis dan Komunitas OpenWA",
@@ -502,7 +511,8 @@
       "preparing": "Menyiapkan kode QR...",
       "showQr": "Tampilkan QR",
       "loading": "Memuat...",
-      "scanToConnect": "Pindai kode QR untuk terhubung"
+      "scanToConnect": "Pindai kode QR untuk terhubung",
+      "refused": "Kode QR Tidak Tersedia"
     },
     "details": {
       "title": "Detail Sesi",
@@ -710,6 +720,7 @@
       "presence.update": "Saat obrolan yang dilanggani online, mengetik atau offline",
       "event.response": "Saat tamu menjawab undangan acara WhatsApp (hadir, tidak hadir, mungkin) (hanya Baileys)",
       "poll.vote": "Saat seseorang memilih atau membatalkan opsi pada polling",
+      "chat.update": "Saat obrolan dibisukan, batal dibisukan, diarsipkan atau batal diarsipkan",
       "group.join": "Saat peserta bergabung atau ditambahkan ke grup",
       "group.leave": "Saat peserta keluar atau dikeluarkan dari grup",
       "group.update": "Saat nama, deskripsi atau pengaturan grup berubah",
@@ -800,6 +811,16 @@
     "sessionSelect": "Sesi"
   },
   "apiKeys": {
+    "capabilities": {
+      "accessLabel": "Akses izin",
+      "label": "Kemampuan diblokir",
+      "hint": "Kosong = tidak ada yang diblokir",
+      "blockAll": "Blokir semua",
+      "clearAll": "Hapus semua",
+      "inherited": "Pembatasan yang diwarisi dari kunci API Anda saat ini tidak dapat dihapus.",
+      "selfLocked": "Kunci API yang sedang digunakan tidak dapat mengubah pembatasannya sendiri.",
+      "unknownStored": "Kunci ini diblokir dari semuanya: daftar yang tersimpan memuat nama yang tidak dikenal rilis ini ({{names}}). Menyimpan perubahan pada daftar ini menggantinya dengan kemampuan yang ditampilkan di sini; perubahan lain membiarkannya seperti tersimpan."
+    },
     "title": "Kunci API",
     "subtitle": "Kelola kunci API untuk autentikasi dan kontrol akses",
     "createBtn": "Buat Kunci API",
@@ -864,13 +885,16 @@
       "restricted": "{{count}} dipilih",
       "save": "Simpan",
       "choose": "Pilih sesi",
-      "leaveAll": "Biarkan untuk semua sesi"
+      "leaveAll": "Biarkan untuk semua sesi",
+      "tooMany": "Terlalu banyak sesi ({{count}}): satu kunci paling banyak memuat {{max}}.",
+      "invalid": "Bukan ID sesi yang dapat dimuat kunci: {{value}}. Hapus centangnya."
     },
     "edit": {
       "title": "Edit akses kunci",
       "signedIn": "Anda masuk ke dasbor ini menggunakan kunci ini. Mengubah peran, alamat IP, obrolan, atau tanggal kedaluwarsanya dapat membuat Anda keluar."
     },
     "restrictions": {
+      "capabilities": "{{count}} diblokir",
       "none": "Tidak ada",
       "ips": "IP: {{count}}",
       "chats": "Obrolan: {{count}}",
@@ -880,7 +904,12 @@
     "ips": {
       "label": "Alamat IP yang diizinkan (opsional)",
       "hint": "Satu alamat IP atau rentang CIDR per baris. Kosongkan untuk menerima alamat apa pun.",
-      "invalid": "Bukan alamat IPv4 atau rentang CIDR: {{value}}"
+      "invalid": "Bukan alamat IPv4 atau rentang CIDR: {{value}}",
+      "ownCreateHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Kosongkan untuk memakai daftar itu.",
+      "ownCreateNamedHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Daftar itu lebih panjang daripada yang bisa diambil kunci baru, jadi kolom ini tidak boleh dikosongkan.",
+      "ownEditHint": "Satu alamat IP atau rentang CIDR per baris, di dalam daftar kunci API Anda saat ini. Daftar kunci ini tidak boleh dikosongkan.",
+      "outsideOwn": "Di luar daftar kunci API Anda saat ini: {{value}}",
+      "tooMany": "Terlalu banyak alamat IP dan rentang ({{count}}): satu kunci paling banyak memuat {{max}}."
     },
     "chats": {
       "label": "Akses obrolan (opsional)",
@@ -893,7 +922,10 @@
       "label": "Kedaluwarsa pada (opsional)",
       "hint": "Menggunakan zona waktu browser ini. Kosongkan untuk kunci yang tidak pernah kedaluwarsa.",
       "clear": "Hapus tanggal kedaluwarsa",
-      "invalid": "Masukkan tanggal dan waktu yang lengkap, paling lambat tahun 9999, atau kosongkan kolom ini untuk kunci yang tidak pernah kedaluwarsa."
+      "invalid": "Masukkan tanggal dan waktu yang lengkap, paling lambat tahun 9999, atau kosongkan kolom ini untuk kunci yang tidak pernah kedaluwarsa.",
+      "ownCreateHint": "Menggunakan zona waktu browser ini, paling lambat waktu kedaluwarsa kunci API Anda saat ini. Kosongkan untuk memakai waktu kedaluwarsa itu.",
+      "ownEditHint": "Menggunakan zona waktu browser ini, paling lambat waktu kedaluwarsa kunci API Anda saat ini. Waktu kedaluwarsa kunci ini tidak dapat dihapus.",
+      "ownInvalid": "Masukkan tanggal dan waktu yang lengkap, paling lambat waktu kedaluwarsa kunci API Anda saat ini."
     }
   },
   "logs": {
@@ -1269,11 +1301,13 @@
       "exportFailed": "Gagal mengekspor data",
       "exportPartialTitle": "Cadangan kehilangan beberapa media",
       "exportPartial": "{{count}} payload lampiran melebihi anggaran media ekspor dan disimpan sebagai placeholder. Pesan dipulihkan; medianya tidak.",
+      "exportIncomplete": "Unduhan berakhir sebelum cadangan lengkap, sehingga tidak ada yang disimpan. Coba lagi.",
       "importFailed": "Gagal mengimpor data",
       "importOk": "Data diimpor",
       "importConfirm": "Mengimpor akan MENGGANTI semua data saat ini dengan cadangan ({{rows}} baris). Ini tidak dapat dibatalkan. Lanjutkan?",
       "invalidFile": "Berkas tersebut bukan cadangan data OpenWA yang valid.",
-      "importTooLarge": "Cadangan terlalu besar untuk batas permintaan. Tingkatkan BODY_SIZE_LIMIT di server dan coba lagi."
+      "importTooLarge": "Cadangan terlalu besar untuk batas permintaan. Tingkatkan BODY_SIZE_LIMIT di server dan coba lagi.",
+      "importStopped": "Server berhenti saat impor berjalan dan membatalkannya, jadi data Anda tidak berubah. Impor berkas yang sama lagi setelah server kembali aktif."
     },
     "restart": {
       "idleTitle": "Konfigurasi disimpan",

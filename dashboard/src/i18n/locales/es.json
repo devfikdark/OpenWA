@@ -52,7 +52,8 @@
     "showApiKey": "Mostrar clave API",
     "hideApiKey": "Ocultar clave API",
     "retry": "Reintentar",
-    "copyFailed": "No se pudo copiar al portapapeles"
+    "copyFailed": "No se pudo copiar al portapapeles",
+    "noDashboardAccess": "Esta clave de API está bloqueada en todas las páginas del panel."
   },
   "theme": {
     "light": "Claro",
@@ -225,6 +226,13 @@
     "today": "Hoy",
     "switchSession": "Cambiar sesión",
     "searchMessages": "Buscar mensajes",
+    "alerts": {
+      "toggle": "Avisos de mensajes nuevos para esta sesión",
+      "blocked": "Las notificaciones están bloqueadas para este sitio, así que solo suena el aviso. Permítelas en la configuración del sitio del navegador para ver quién escribió.",
+      "unsupported": "Este navegador no puede mostrar notificaciones, así que solo suena el aviso.",
+      "insecure": "Las notificaciones del navegador necesitan el panel por HTTPS o en localhost, así que solo suena el aviso."
+    },
+    "tooManySubscriptions": "Faltan algunas actualizaciones en vivo y avisos: la lista de chats permitidos de esta clave es demasiado larga para una sola conexión. Acorta la lista o desactiva los avisos de otras sesiones.",
     "clearSearch": "Borrar búsqueda",
     "filters": {
       "label": "Filtrar chats",
@@ -393,6 +401,7 @@
     "connecting": "Conectando...",
     "invalidKey": "Clave API no válida",
     "connectionError": "No se puede conectar al servidor. Por favor, inténtalo de nuevo.",
+    "sessionNotKept": "La clave es válida, pero este navegador no guardó la cookie de sesión. El panel y la API deben estar en el mismo sitio o servirse desde el mismo origen.",
     "help": "¿Necesitas ayuda?",
     "viewDocs": "Ver documentación",
     "footer": "Hecho con ❤️ por Yudhi Armyndharis y la comunidad OpenWA",
@@ -502,7 +511,8 @@
       "preparing": "Preparando código QR...",
       "showQr": "Mostrar QR",
       "loading": "Cargando...",
-      "scanToConnect": "Escanea el código QR para conectar"
+      "scanToConnect": "Escanea el código QR para conectar",
+      "refused": "Código QR no disponible"
     },
     "details": {
       "title": "Detalles de sesión",
@@ -716,6 +726,7 @@
       "presence.update": "Cuando un chat suscrito se conecta, escribe o se desconecta",
       "event.response": "Cuando un invitado responde a un evento de WhatsApp (asistirá, no asistirá, quizás) (solo Baileys)",
       "poll.vote": "Cuando alguien marca o desmarca opciones de una encuesta",
+      "chat.update": "Cuando un chat se silencia, se deja de silenciar, se archiva o se desarchiva",
       "group.join": "Cuando participantes se unen a un grupo o son añadidos",
       "group.leave": "Cuando participantes salen de un grupo o son eliminados",
       "group.update": "Cuando cambian el nombre, la descripción o los ajustes de un grupo",
@@ -756,6 +767,16 @@
     }
   },
   "apiKeys": {
+    "capabilities": {
+      "accessLabel": "Acceso a permisos",
+      "label": "Capacidades bloqueadas",
+      "hint": "Vacío = nada bloqueado",
+      "blockAll": "Bloquear todo",
+      "clearAll": "Borrar todo",
+      "inherited": "Las restricciones heredadas de la clave API actual no se pueden eliminar.",
+      "selfLocked": "La clave API en uso no puede cambiar sus propias restricciones.",
+      "unknownStored": "Esta clave está bloqueada para todo: su lista guardada contiene nombres que esta versión no conoce ({{names}}). Guardar un cambio en esta lista la reemplaza por las capacidades que se muestran aquí; otros cambios la mantienen tal como está guardada."
+    },
     "title": "Claves API",
     "subtitle": "Gestiona las claves API para autenticación y control de acceso",
     "createBtn": "Crear clave API",
@@ -820,13 +841,16 @@
       "restricted": "{{count}} seleccionadas",
       "save": "Guardar",
       "choose": "Elegir sesiones",
-      "leaveAll": "Dejar para todas las sesiones"
+      "leaveAll": "Dejar para todas las sesiones",
+      "tooMany": "Demasiadas sesiones ({{count}}): una clave puede listar como máximo {{max}}.",
+      "invalid": "No es un ID de sesión que una clave pueda contener: {{value}}. Desmárcalo."
     },
     "edit": {
       "title": "Editar acceso de la clave",
       "signedIn": "Este panel ha iniciado sesión con esta clave. Cambiar su rol, direcciones IP, chats o caducidad puede cerrar tu sesión."
     },
     "restrictions": {
+      "capabilities": "{{count}} bloqueadas",
       "none": "Ninguna",
       "ips": "IP: {{count}}",
       "chats": "Chats: {{count}}",
@@ -836,7 +860,12 @@
     "ips": {
       "label": "Direcciones IP permitidas (opcional)",
       "hint": "Una dirección IP o un rango CIDR por línea. Déjalo vacío para aceptar cualquier dirección.",
-      "invalid": "No es una dirección IPv4 ni un rango CIDR: {{value}}"
+      "invalid": "No es una dirección IPv4 ni un rango CIDR: {{value}}",
+      "ownCreateHint": "Una dirección IP o un rango CIDR por línea, dentro de la lista de tu clave API actual. Déjalo vacío para usar esa lista.",
+      "ownCreateNamedHint": "Una dirección IP o un rango CIDR por línea, dentro de la lista de tu clave API actual. Esa lista es más larga de lo que una clave nueva puede tomar, así que este campo no puede quedar vacío.",
+      "ownEditHint": "Una dirección IP o un rango CIDR por línea, dentro de la lista de tu clave API actual. La lista de esta clave no puede quedar vacía.",
+      "outsideOwn": "No está dentro de la lista de tu clave API actual: {{value}}",
+      "tooMany": "Demasiadas direcciones IP y rangos ({{count}}): una clave puede listar como máximo {{max}}."
     },
     "chats": {
       "label": "Acceso a chats (opcional)",
@@ -849,7 +878,10 @@
       "label": "Caduca el (opcional)",
       "hint": "En la zona horaria de este navegador. Déjalo vacío para una clave que nunca caduca.",
       "clear": "Quitar caducidad",
-      "invalid": "Introduce una fecha y hora completas, no posteriores al año 9999, o vacía el campo para una clave que nunca caduca."
+      "invalid": "Introduce una fecha y hora completas, no posteriores al año 9999, o vacía el campo para una clave que nunca caduca.",
+      "ownCreateHint": "En la zona horaria de este navegador, no posterior a la caducidad de tu clave API actual. Déjalo vacío para usar esa caducidad.",
+      "ownEditHint": "En la zona horaria de este navegador, no posterior a la caducidad de tu clave API actual. La caducidad de esta clave no se puede eliminar.",
+      "ownInvalid": "Introduce una fecha y hora completas, no posteriores a la caducidad de tu clave API actual."
     }
   },
   "logs": {
@@ -1299,11 +1331,13 @@
       "exportFailed": "No se pudieron exportar los datos",
       "exportPartialTitle": "A la copia de seguridad le faltan algunos archivos multimedia",
       "exportPartial": "Adjuntos que superaron el límite multimedia de la exportación: {{count}}. Se guardaron como marcadores de posición. Los mensajes se restauran; sus archivos multimedia, no.",
+      "exportIncomplete": "La descarga terminó antes de que la copia de seguridad estuviera completa, así que no se guardó nada. Inténtalo de nuevo.",
       "importFailed": "No se pudieron importar los datos",
       "importOk": "Datos importados",
       "importConfirm": "La importación REEMPLAZARÁ todos los datos actuales con la copia de seguridad ({{rows}} filas). Esto no se puede deshacer. ¿Continuar?",
       "invalidFile": "Ese archivo no es una copia de seguridad de datos válida de OpenWA.",
-      "importTooLarge": "La copia de seguridad supera el límite de la solicitud. Aumenta BODY_SIZE_LIMIT en el servidor e inténtalo de nuevo."
+      "importTooLarge": "La copia de seguridad supera el límite de la solicitud. Aumenta BODY_SIZE_LIMIT en el servidor e inténtalo de nuevo.",
+      "importStopped": "El servidor se detuvo durante la importación y la revirtió, así que tus datos no han cambiado. Vuelve a importar el mismo archivo cuando el servidor esté de nuevo disponible."
     },
     "statusLoadError": "No se pudo cargar el estado actual de la infraestructura. Actualiza para reintentar.",
     "configLoadError": "No se pudo cargar la configuración guardada, así que no se puede editar aquí. Actualiza para reintentar."

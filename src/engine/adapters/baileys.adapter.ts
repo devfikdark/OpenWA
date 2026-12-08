@@ -1,12 +1,13 @@
 import { ChatLabelsUnsupportedError } from '../../common/errors/chat-labels-unsupported.error';
 import { EngineNotReadyError } from '../../common/errors/engine-not-ready.error';
-import { isChannelJid, parseWaId, toNeutralJid } from '../identity/wa-id';
+import { isChannelJid, parseWaId, toNeutralJid, userPart } from '../identity/wa-id';
 import type * as BaileysLib from '@whiskeysockets/baileys';
 import type { GroupMetadata, WASocket } from '@whiskeysockets/baileys';
 import { BaileysChannels } from './baileys-channels';
 import { BaileysCatalog } from './baileys-catalog';
 import { BaileysContacts } from './baileys-contacts';
-import { BaileysEvents, type GroupMember } from './baileys-events';
+import { BaileysEvents, keptInboundRaw, revivedInbound, type GroupMember, type StoredChange } from './baileys-events';
+import { isDatabaseUnavailable } from '../../common/utils/recovery-queue';
 import { BaileysGroups } from './baileys-groups';
 import { BaileysHistory, toUnixSeconds } from './baileys-history';
 import { type BaileysEngineHost } from './baileys-host';
@@ -15,6 +16,7 @@ import { BaileysLifecycle } from './baileys-lifecycle';
 import { BaileysMessaging, blockSvgDecoding, mapSendRefusal } from './baileys-messaging';
 import { BaileysStatus } from './baileys-status';
 import {
+  AlbumProgress,
   CallLinkType,
   ChatState,
   Channel,
@@ -93,6 +95,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
   private readonly events: BaileysEvents;
   private readonly lifecycle: BaileysLifecycle;
   private callbacks: EngineEventCallbacks = {};
+  // How many times the account was unlinked and its stored state cleared (see onStoredAccountCleared).
+  private accountClears = 0;
   /** Connection-lifecycle state is owned by the lifecycle delegate; these accessors alias it by
    *  reference so delegate host closures (and an unmodified spec poking `adapter.sock` via a cast)
    *  keep working byte-identically — the liveCalls precedent below. */
@@ -120,7 +124,18 @@ export class BaileysAdapter implements IWhatsAppEngine {
   constructor(private readonly config: BaileysAdapterConfig) {
     // Isolate each session's auth state under its own subdirectory of the shared auth dir.
     this.authPath = baileysAuthDir(config.authDir, config.sessionId);
-    this.sessionStore = new BaileysSessionStore(config.lidMappingStore, config.sessionId, config.chatStateStore);
+    this.sessionStore = new BaileysSessionStore(
+      config.lidMappingStore,
+      config.sessionId,
+      config.chatStateStore,
+      event => {
+        try {
+          this.callbacks.onChatUpdate?.(event);
+        } catch (error) {
+          this.logger.warn('chat.update consumer failed', { chatId: event.chatId, error: String(error) });
+        }
+      },
+    );
     // Constructed before messaging: the messaging delegate's own-send echo maps through
     // events.mapMessage (and the lifecycle delegate clears that same live-call cache on teardown).
     // One host literal for every delegate (the wwebjs-host pattern): a new cross-cutting member
@@ -178,7 +193,22 @@ export class BaileysAdapter implements IWhatsAppEngine {
         type,
         accept?: Parameters<BaileysSessionStore['recordMessageEdit']>[4],
       ) => this.sessionStore.recordMessageEdit(chatId, messageId, text, type, accept),
-      putStoredMessage: msg => this.config.messageStore?.put(this.config.dbSessionId, msg),
+      // A copy the database could not take is kept to be written once it answers (see restoreStoredCopy): a later edit,
+      // reaction, vote or RSVP of the message is read with the secret it holds. Not one an unlink overtook while it was
+      // written: the session dropped what it kept for that account before the unlink's clear waited for this write. A
+      // stop or a replaced connection unlinks nothing, so a copy refused across one is still kept.
+      putStoredMessage: msg => {
+        const clears = this.accountClears;
+        return this.config.messageStore?.put(this.config.dbSessionId, msg).catch((error: unknown) => {
+          const lib = this.lifecycle.loadedLib;
+          const callback = this.callbacks.onStoredCopyRefused;
+          const current = clears === this.accountClears;
+          if (lib && callback && msg.key.id && current && isDatabaseUnavailable(error)) {
+            callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, msg) });
+          }
+          throw error;
+        });
+      },
       updateStoredMessage: (messageId, change) =>
         this.config.messageStore?.update(this.config.dbSessionId, messageId, change),
       removeStoredMessage: (messageId, shouldRemove) =>
@@ -216,9 +246,33 @@ export class BaileysAdapter implements IWhatsAppEngine {
       forgetGroupMetadata: groupId => this.lifecycle.groupMetadata.invalidate(groupId),
       getEphemeralExpiration: chatId => this.sessionStore.getEphemeralExpiration(chatId),
       getStoredMessage: messageId => this.config.messageStore?.getMessage(this.config.dbSessionId, messageId),
+      keepUnreadInbound: (msg, targetId) => {
+        const lib = this.lifecycle.loadedLib;
+        const callback = this.callbacks.onInboundUnreadable;
+        if (!lib || !callback || !msg.key.id) return;
+        callback({ messageId: msg.key.id, raw: keptInboundRaw(lib, msg), ...(targetId ? { targetId } : {}) });
+      },
+      isChangeKept: targetId => this.callbacks.isChangeKept?.(targetId) === true,
+      isStoredCopyKept: messageId => this.callbacks.isStoredCopyKept?.(messageId) === true,
+      accountClears: () => this.accountClears,
+      isReady: () => this.getStatus() === EngineStatus.READY,
+      onStoredAccountCleared: () => {
+        this.accountClears++;
+        this.callbacks.onStoredAccountCleared?.();
+      },
+      onStoredAccountWipeRefused: before =>
+        this.callbacks.onStoredAccountWipeRefused?.({ raw: JSON.stringify({ before: before.toISOString() }) }),
+      keepStoredChange: (messageId, changeId, change) =>
+        this.callbacks.onStoredChangeRefused?.({
+          messageId,
+          changeId,
+          raw: JSON.stringify({ messageId, change }),
+          kind: change.kind,
+        }),
+      noteUnreadStoredMessage: key => delegates.events?.noteUnreadStoredMessage(key),
       getStoredMessages: messageIds => this.config.messageStore?.getMessages(this.config.dbSessionId, messageIds),
       recordLidMapping: (lid, pn, isReported = true) =>
-        this.sessionStore.addLidMappings([{ lid: `${lid.split('@')[0].split(':')[0]}@lid`, pn }], isReported),
+        this.sessionStore.addLidMappings([{ lid: `${userPart(lid)}@lid`, pn }], isReported),
       mapMessage: (msg, contentType, opts) => this.events.mapMessage(msg, contentType, opts),
       listContacts: () => this.sessionStore.listContacts(),
       contactCount: () => this.sessionStore.listContacts().length,
@@ -240,8 +294,9 @@ export class BaileysAdapter implements IWhatsAppEngine {
       chatTwins: jid => this.sessionStore.chatTwins(jid),
       chatDeletedAt: chatId => this.sessionStore.chatDeletedAt(chatId),
       upsertContacts: records => this.sessionStore.upsertContacts(records),
-      upsertChats: records => this.sessionStore.upsertChats(records),
+      upsertChats: (records, history?: boolean) => this.sessionStore.upsertChats(records, history),
       removeChats: ids => this.sessionStore.removeChats(ids),
+      setLinkedAt: at => this.sessionStore.setLinkedAt(at),
       seedStoredPreviews: rows => this.sessionStore.seedStoredPreviews(rows),
       extractEphemeralDuration: msg => this.sessionStore.extractEphemeralDuration(msg),
       getOnHistoryMessages: () => this.callbacks.onHistoryMessages,
@@ -305,8 +360,8 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.lifecycle.disconnect();
   }
 
-  async logout(): Promise<void> {
-    return this.lifecycle.logout();
+  async logout(options?: { refusedLink?: boolean }): Promise<void> {
+    return this.lifecycle.logout(options);
   }
 
   destroy(): Promise<void> {
@@ -343,6 +398,32 @@ export class BaileysAdapter implements IWhatsAppEngine {
 
   getPushName(): string | null {
     return this.lifecycle.getPushName();
+  }
+
+  /** A message kept because a stored message it needs could not be read, handed back (see InboundRedelivery). */
+  async redeliverInbound(raw: string): Promise<boolean> {
+    const lib = await this.lifecycle.loadLib();
+    // Read as on arrival, which needs the session connected (an RSVP is read with the account's own id). Checked with
+    // no await before the delegate reads the store generation: every teardown leaves READY in the step it fences in.
+    if (this.getStatus() !== EngineStatus.READY) return false;
+    return this.events.redeliverInbound(revivedInbound(lib, raw));
+  }
+
+  /** An edit or delete of a stored copy the database refused, applied once it answers (see InboundRedelivery). */
+  async restoreStoredChange(raw: string): Promise<boolean> {
+    const { messageId, change } = JSON.parse(raw) as { messageId: string; change: StoredChange };
+    await this.events.restoreStoredChange(messageId, change);
+    return true;
+  }
+
+  /** A copy of a message the database refused, written once it answers (see InboundRedelivery). */
+  async restoreStoredCopy(raw: string, revoked: boolean, keptAt: number): Promise<boolean> {
+    const store = this.config.messageStore;
+    if (!store) return true;
+    const msg = revivedInbound(await this.lifecycle.loadLib(), raw);
+    const deleted = revoked || (!!msg.key.id && this.events.wasDeletedForEveryone(msg.key.id));
+    await store.put(this.config.dbSessionId, deleted ? { ...msg, message: null } : msg, new Date(keptAt));
+    return true;
   }
 
   // ----- Messaging -----
@@ -392,6 +473,10 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.messaging.sendStickerMessage(chatId, media);
   }
 
+  async sendAlbumMessage(chatId: string, media: MediaInput[], progress: AlbumProgress): Promise<{ albumId: string }> {
+    return this.messaging.sendAlbumMessage(chatId, media, progress);
+  }
+
   async sendLocationMessage(chatId: string, location: LocationInput): Promise<MessageResult> {
     return this.messaging.sendLocationMessage(chatId, location);
   }
@@ -404,8 +489,14 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.messaging.sendPollMessage(chatId, poll);
   }
 
-  async replyToMessage(chatId: string, quotedMsgId: string, text: string, mentions?: string[]): Promise<MessageResult> {
-    return this.messaging.replyToMessage(chatId, quotedMsgId, text, mentions);
+  async replyToMessage(
+    chatId: string,
+    quotedMsgId: string,
+    text: string,
+    mentions?: string[],
+    options?: { quotedChatId?: string },
+  ): Promise<MessageResult> {
+    return this.messaging.replyToMessage(chatId, quotedMsgId, text, mentions, options);
   }
 
   async forwardMessage(fromChatId: string, toChatId: string, messageId: string): Promise<MessageResult> {
@@ -416,7 +507,7 @@ export class BaileysAdapter implements IWhatsAppEngine {
     return this.messaging.reactToMessage(chatId, messageId, emoji);
   }
 
-  async deleteMessage(chatId: string, messageId: string, forEveryone = true): Promise<void> {
+  async deleteMessage(chatId: string, messageId: string, forEveryone = true): Promise<{ engineChatId: string }> {
     return this.messaging.deleteMessage(chatId, messageId, forEveryone);
   }
 

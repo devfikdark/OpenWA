@@ -3,6 +3,7 @@ import type { Server, Socket } from 'socket.io';
 import { CHAT_IDS_MEMO_TTL_MS, EventsGateway } from './events.gateway';
 import {
   WS_RESTRICTED_CACHE_TTL_MS,
+  WS_RESTRICTED_HEARTBEAT_MS,
   WS_RESTRICTED_NODES_KEY,
   WS_RESTRICTED_NODE_KEY_PREFIX,
   WsRestrictedPresenceTracker,
@@ -200,6 +201,22 @@ describe('chat-scoped WebSocket rooms', () => {
     expect(events(inside)).toHaveLength(1);
     expect(events(outside)).toHaveLength(0);
     // An unrestricted key hears both, the vote that names no chat included.
+    expect(events(unrestricted)).toHaveLength(2);
+  });
+
+  it('delivers a chat update only to keys whose chats include the chat it names', async () => {
+    const inside = await connect('inside', [PHONE]);
+    const outside = await connect('outside', [OTHER]);
+    const unrestricted = await connect('unrestricted', null);
+    gateway.emitChatUpdate('s1', { chatId: PHONE, muted: true, muteExpiration: 0, archived: false });
+    gateway.emitChatUpdate('s1', { chatId: '', muted: false, archived: true });
+    await flush();
+    expect(events(inside).map(frame => frame.payload.event)).toEqual(['chat.update']);
+    expect(events(inside).map(frame => frame.payload.data)).toEqual([
+      expect.objectContaining({ chatId: PHONE, muted: true }),
+    ]);
+    expect(events(outside)).toHaveLength(0);
+    // An unrestricted key hears both, the update that names no chat included.
     expect(events(unrestricted)).toHaveLength(2);
   });
 
@@ -554,13 +571,20 @@ describe('chat-scoped WebSocket rooms', () => {
         expect(events(remote)).toHaveLength(1);
         expect(events(unrestricted)).toHaveLength(2);
 
-        // Remote node crashes and its lease expires -> dead member pruned and lookups skipped again.
+        // Remote node crashes and its lease expires -> dead member pruned. A lease can also run out while Redis refuses
+        // its renewal, which this node may not have seen: the chat fans out until one heartbeat has passed.
         redis.strings.delete(`${WS_RESTRICTED_NODE_KEY_PREFIX}node-b:1111`);
         now += WS_RESTRICTED_CACHE_TTL_MS + 1;
         gateway.emitMessage('s1', { chatId: PHONE, id: 'after-expiry' });
         await flush();
+        // The chat's ids were expanded a moment ago: the memo answers.
         expect(resolveIds).toHaveBeenCalledTimes(1);
-        expect(events(remote)).toHaveLength(1);
+        expect(events(remote)).toHaveLength(2);
+        // The node did not register again within that heartbeat -> fan-out skipped again.
+        now += WS_RESTRICTED_HEARTBEAT_MS;
+        gateway.emitMessage('s1', { chatId: PHONE, id: 'after-heartbeat' });
+        await flush();
+        expect(events(remote)).toHaveLength(2);
 
         // Redis errors -> fails open and runs chat-room fan-out cleanly.
         now += WS_RESTRICTED_CACHE_TTL_MS + 1;

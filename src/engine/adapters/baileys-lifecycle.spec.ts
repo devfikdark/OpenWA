@@ -46,13 +46,16 @@ describe('BaileysLifecycle unlink cleanup', () => {
   function lifecycle() {
     const noCallback = (): undefined => undefined;
     const fenceStoredWrites = jest.fn();
-    const messageStore = { clearSession: jest.fn().mockResolvedValue(undefined) };
+    const messageStore = { clearSession: jest.fn().mockResolvedValue(undefined), hideUpTo: jest.fn() };
+    const chatStateStore = { clearSession: jest.fn().mockResolvedValue(undefined), hideUpTo: jest.fn() };
+    const onStoredAccountWipeRefused = jest.fn();
     const host = {
       authPath: '/nonexistent/openwa-lifecycle-spec/session-sess-1',
       logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() },
-      config: { sessionId: 'sess-1', dbSessionId: 'db-1', messageStore },
+      config: { sessionId: 'sess-1', dbSessionId: 'db-1', messageStore, chatStateStore },
       liveCalls: new Map(),
       fenceStoredWrites,
+      onStoredAccountWipeRefused,
       getOnStateChanged: noCallback,
       getOnDisconnected: noCallback,
       getOnError: noCallback,
@@ -67,8 +70,29 @@ describe('BaileysLifecycle unlink cleanup', () => {
     };
     const engine = new BaileysLifecycle(host);
     engine.sock = sock as unknown as BaileysLifecycle['sock'];
-    return { engine, fenceStoredWrites, clearSession: messageStore.clearSession };
+    return {
+      engine,
+      fenceStoredWrites,
+      clearSession: messageStore.clearSession,
+      messageStore,
+      chatStateStore,
+      onStoredAccountWipeRefused,
+    };
   }
+
+  it('hides the rows of both stores up to the time of a clear the database refused, and keeps the clear', async () => {
+    const { engine, messageStore, chatStateStore, onStoredAccountWipeRefused } = lifecycle();
+    chatStateStore.clearSession.mockRejectedValueOnce(
+      Object.assign(new Error('Connection terminated unexpectedly'), { code: 'ECONNREFUSED' }),
+    );
+
+    await engine.logout();
+
+    expect(onStoredAccountWipeRefused).toHaveBeenCalledTimes(1);
+    const [[cutoff]] = onStoredAccountWipeRefused.mock.calls as Array<[Date]>;
+    expect(messageStore.hideUpTo).toHaveBeenCalledWith('db-1', cutoff);
+    expect(chatStateStore.hideUpTo).toHaveBeenCalledWith('sess-1', cutoff);
+  });
 
   // A message still being processed must not recreate a row of the unlinked account after its store
   // is wiped, so the store writes are fenced first.
@@ -471,6 +495,74 @@ describe('BaileysLifecycle socket fencing, one-shot remote logout, held chats, a
     expect(lastDetachOrder).toBeLessThan(sock.end.mock.invocationCallOrder[0]);
     expect(createdAgents[0].destroy).toHaveBeenCalledTimes(1);
     rmSpy.mockRestore();
+  });
+
+  it('hands the first-sync chat states the buffer still holds to the store before it detaches', async () => {
+    const sock = makeFakeSock();
+    const { engine, upsertChats } = await initLifecycleWithSocks([sock]);
+    const update = { id: '628111@s.whatsapp.net', archived: true, conditional: () => undefined };
+    const release = jest.fn(() => sock.ev.emit('chats.update', [update]));
+    Object.assign(sock.ev, { releaseFirstSyncChatUpdates: release });
+    sock.removeAllListenersSpy.mockClear();
+
+    await engine.disconnect();
+
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(upsertChats).toHaveBeenCalledWith([update]);
+    expect(release.mock.invocationCallOrder[0]).toBeLessThan(
+      Math.min(...sock.removeAllListenersSpy.mock.invocationCallOrder),
+    );
+  });
+
+  it('still detaches every listener when the buffer cannot release them, and says so', async () => {
+    const sock = makeFakeSock();
+    const warn = jest.fn();
+    const logger = { log: jest.fn(), warn, error: jest.fn(), debug: jest.fn() };
+    const { engine } = await initLifecycleWithSocks([sock], { logger } as unknown as Partial<BaileysLifecycleHost>);
+    Object.assign(sock.ev, {
+      releaseFirstSyncChatUpdates: () => {
+        throw new Error('buffer gone');
+      },
+    });
+    sock.removeAllListenersSpy.mockClear();
+
+    await engine.disconnect();
+
+    expect(sock.removeAllListenersSpy).toHaveBeenCalledTimes(18);
+    expect(warn).toHaveBeenCalledWith('Could not keep the chat states of the first sync', {
+      error: 'buffer gone',
+    });
+  });
+
+  it("keeps nothing of a refused link's first sync: none of its account's chat states reaches the store", async () => {
+    const sock = makeFakeSock();
+    const { engine, upsertChats } = await initLifecycleWithSocks([sock]);
+    const update = { id: '628111@s.whatsapp.net', archived: true, conditional: () => undefined };
+    Object.assign(sock.ev, { releaseFirstSyncChatUpdates: jest.fn(() => sock.ev.emit('chats.update', [update])) });
+
+    await engine.logout({ refusedLink: true });
+
+    expect(upsertChats).not.toHaveBeenCalledWith([update]);
+  });
+
+  it('tells the store when WhatsApp linked this device, from the identity the pairing stored in the credentials', async () => {
+    const setLinkedAt = jest.fn();
+    const sock = makeFakeSock();
+    const details = Uint8Array.of(1, 2, 3);
+    const account = { details };
+    sock.authState.creds.account = account;
+    const { engine } = await initLifecycleWithSocks([sock], { setLinkedAt });
+    const decode = jest.fn(() => ({ timestamp: 1_765_180_000 }));
+    (engine as unknown as { lib: unknown }).lib = { ...BaileysLib, proto: { ADVDeviceIdentity: { decode } } };
+
+    sock.ev.emit('connection.update', { connection: 'open' });
+
+    expect(decode).toHaveBeenCalledWith(details);
+    expect(setLinkedAt).toHaveBeenLastCalledWith(1_765_180_000_000);
+    // Credentials that hold no device identity name no link time.
+    sock.authState.creds.account = {};
+    sock.ev.emit('connection.update', { connection: 'open' });
+    expect(setLinkedAt).toHaveBeenLastCalledWith(undefined);
   });
 
   it('ignores stale socket connection.update and ws events, and ignores non-close updates during intentionalClose', async () => {

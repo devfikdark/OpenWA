@@ -50,7 +50,8 @@
     "errorGeneric": "Bir hata oluştu",
     "unknownError": "Bilinmeyen hata",
     "retry": "Yeniden Dene",
-    "copyFailed": "Panoya kopyalanamadı"
+    "copyFailed": "Panoya kopyalanamadı",
+    "noDashboardAccess": "Bu API anahtarının tüm pano sayfalarına erişimi engellendi."
   },
   "theme": {
     "light": "Açık",
@@ -220,6 +221,13 @@
     "today": "Bugün",
     "switchSession": "Oturum değiştir",
     "searchMessages": "Mesajlarda ara",
+    "alerts": {
+      "toggle": "Bu oturum için yeni mesaj uyarıları",
+      "blocked": "Bu site için bildirimler engellendiğinden yalnızca ses çalar. Kimin yazdığını görmek için tarayıcının site ayarlarından bildirimlere izin verin.",
+      "unsupported": "Bu tarayıcı bildirim gösteremediğinden yalnızca ses çalar.",
+      "insecure": "Tarayıcı bildirimleri için panelin HTTPS üzerinden veya localhost üzerinde açılması gerektiğinden yalnızca ses çalar."
+    },
+    "tooManySubscriptions": "Bazı canlı güncellemeler ve uyarılar eksik: bu anahtarın izin verilen sohbet listesi tek bir bağlantı için çok uzun. Listeyi kısaltın veya diğer oturumların uyarılarını kapatın.",
     "clearSearch": "Aramayı temizle",
     "filters": {
       "label": "Sohbetleri filtrele",
@@ -388,6 +396,7 @@
     "connecting": "Bağlanıyor...",
     "invalidKey": "Geçersiz API anahtarı",
     "connectionError": "Sunucuya bağlanılamadı. Lütfen tekrar deneyin.",
+    "sessionNotKept": "Anahtar kabul edildi, ancak bu tarayıcı oturum çerezini saklamadı. Kontrol paneli ile API aynı sitede olmalı ya da aynı kaynaktan (origin) sunulmalıdır.",
     "help": "Yardıma mı ihtiyacınız var?",
     "viewDocs": "Dokümantasyonu Görüntüle",
     "footer": "Yudhi Armyndharis ve OpenWA Topluluğu tarafından ❤️ ile yapılmıştır",
@@ -502,7 +511,8 @@
       "preparing": "QR kodu hazırlanıyor...",
       "showQr": "QR Göster",
       "loading": "Yükleniyor...",
-      "scanToConnect": "Bağlanmak için QR kodunu tarayın"
+      "scanToConnect": "Bağlanmak için QR kodunu tarayın",
+      "refused": "QR Kodu Kullanılamıyor"
     },
     "details": {
       "title": "Oturum Detayları",
@@ -710,6 +720,7 @@
       "presence.update": "Abone olunan bir sohbet çevrimiçi olduğunda, yazdığında veya çevrimdışı olduğunda",
       "event.response": "Bir davetli bir WhatsApp etkinliğine yanıt verdiğinde (katılıyor, katılmıyor, belki) (yalnızca Baileys)",
       "poll.vote": "Biri bir ankette seçenek işaretlediğinde veya kaldırdığında",
+      "chat.update": "Bir sohbet sessize alındığında, sesi açıldığında, arşivlendiğinde veya arşivden çıkarıldığında",
       "group.join": "Katılımcılar bir gruba katıldığında veya eklendiğinde",
       "group.leave": "Katılımcılar bir gruptan ayrıldığında veya çıkarıldığında",
       "group.update": "Bir grubun adı, açıklaması veya ayarları değiştiğinde",
@@ -800,6 +811,16 @@
     "sessionSelect": "Oturum"
   },
   "apiKeys": {
+    "capabilities": {
+      "accessLabel": "İzin erişimi",
+      "label": "Engellenen yetenekler",
+      "hint": "Boş = engellenen yok",
+      "blockAll": "Tümünü engelle",
+      "clearAll": "Tümünü temizle",
+      "inherited": "Geçerli API anahtarınızdan devralınan kısıtlamalar kaldırılamaz.",
+      "selfLocked": "Kullanılan API anahtarı kendi kısıtlamalarını değiştiremez.",
+      "unknownStored": "Bu anahtar her şeyden engellenmiş durumda: kayıtlı listesi bu sürümün tanımadığı adlar içeriyor ({{names}}). Bu listede bir değişiklik kaydetmek onu burada gösterilen yeteneklerle değiştirir; diğer düzenlemeler onu kayıtlı haliyle bırakır."
+    },
     "title": "API Anahtarları",
     "subtitle": "Kimlik doğrulama ve erişim denetimi için API anahtarlarını yönetin",
     "createBtn": "API Anahtarı Oluştur",
@@ -864,13 +885,16 @@
       "restricted": "{{count}} seçildi",
       "save": "Kaydet",
       "choose": "Oturumları seç",
-      "leaveAll": "Tüm oturumlar için bırak"
+      "leaveAll": "Tüm oturumlar için bırak",
+      "tooMany": "Çok fazla oturum ({{count}}): bir anahtar en fazla {{max}} oturum listeleyebilir.",
+      "invalid": "Bir anahtarın tutabileceği bir oturum kimliği değil: {{value}}. İşaretini kaldırın."
     },
     "edit": {
       "title": "Anahtar erişimini düzenle",
       "signedIn": "Bu panel bu anahtarla oturum açtı. Rolünü, IP adreslerini, sohbetlerini veya son kullanma tarihini değiştirmek oturumunuzu kapatabilir."
     },
     "restrictions": {
+      "capabilities": "{{count}} engelli",
       "none": "Yok",
       "ips": "IP'ler: {{count}}",
       "chats": "Sohbetler: {{count}}",
@@ -880,7 +904,12 @@
     "ips": {
       "label": "İzin verilen IP adresleri (isteğe bağlı)",
       "hint": "Her satıra bir IP adresi veya CIDR aralığı. Tüm adresleri kabul etmek için boş bırakın.",
-      "invalid": "IPv4 adresi veya CIDR aralığı değil: {{value}}"
+      "invalid": "IPv4 adresi veya CIDR aralığı değil: {{value}}",
+      "ownCreateHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu listeyi kullanmak için boş bırakın.",
+      "ownCreateNamedHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu liste yeni bir anahtarın alabileceğinden uzun, bu yüzden bu alan boş bırakılamaz.",
+      "ownEditHint": "Her satıra bir IP adresi veya CIDR aralığı, geçerli API anahtarınızın listesi içinde. Bu anahtarın listesi boş bırakılamaz.",
+      "outsideOwn": "Geçerli API anahtarınızın listesi içinde değil: {{value}}",
+      "tooMany": "Çok fazla IP adresi ve aralığı ({{count}}): bir anahtar en fazla {{max}} giriş listeleyebilir."
     },
     "chats": {
       "label": "Sohbet erişimi (isteğe bağlı)",
@@ -893,7 +922,10 @@
       "label": "Son kullanma tarihi (isteğe bağlı)",
       "hint": "Bu tarayıcının saat diliminde. Süresi hiç dolmayan bir anahtar için boş bırakın.",
       "clear": "Son kullanma tarihini kaldır",
-      "invalid": "9999 yılını geçmeyen eksiksiz bir tarih ve saat girin ya da süresi hiç dolmayan bir anahtar için alanı temizleyin."
+      "invalid": "9999 yılını geçmeyen eksiksiz bir tarih ve saat girin ya da süresi hiç dolmayan bir anahtar için alanı temizleyin.",
+      "ownCreateHint": "Bu tarayıcının saat diliminde, geçerli API anahtarınızın son kullanma tarihinden sonra olmamalı. Bu tarihi kullanmak için boş bırakın.",
+      "ownEditHint": "Bu tarayıcının saat diliminde, geçerli API anahtarınızın son kullanma tarihinden sonra olmamalı. Bu anahtarın son kullanma tarihi kaldırılamaz.",
+      "ownInvalid": "Geçerli API anahtarınızın son kullanma tarihini geçmeyen eksiksiz bir tarih ve saat girin."
     }
   },
   "logs": {
@@ -1269,11 +1301,13 @@
       "exportFailed": "Veriler dışa aktarılamadı",
       "exportPartialTitle": "Yedekte bazı medyalar eksik",
       "exportPartial": "{{count}} ek veri yükü dışa aktarma medya sınırını aştı ve yer tutucu olarak kaydedildi. Mesajlar geri yüklenir; ancak medyaları yüklenmez.",
+      "exportIncomplete": "İndirme, yedekleme tamamlanmadan sona erdi; hiçbir şey kaydedilmedi. Tekrar deneyin.",
       "importFailed": "Veriler içe aktarılamadı",
       "importOk": "Veriler içe aktarıldı",
       "importConfirm": "İçe aktarma işlemi mevcut tüm verileri yedekle ({{rows}} satır) DEĞİŞTİRECEKTİR. Bu işlem geri alınamaz. Devam edilsin mi?",
       "invalidFile": "Bu dosya geçerli bir OpenWA veri yedeği değil.",
-      "importTooLarge": "Yedekleme, istek sınırı için çok büyük. Sunucudaki BODY_SIZE_LIMIT değerini artırın ve tekrar deneyin."
+      "importTooLarge": "Yedekleme, istek sınırı için çok büyük. Sunucudaki BODY_SIZE_LIMIT değerini artırın ve tekrar deneyin.",
+      "importStopped": "Sunucu içe aktarma sırasında durdu ve işlemi geri aldı, verileriniz değişmedi. Sunucu yeniden çalıştığında aynı dosyayı tekrar içe aktarın."
     },
     "restart": {
       "idleTitle": "Yapılandırma kaydedildi",

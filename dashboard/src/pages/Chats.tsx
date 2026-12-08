@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo, useLayoutEffect, useReducer } from 'react';
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { Trans, useTranslation } from 'react-i18next';
 import { nextReconnectState } from '../utils/reconnectState';
@@ -61,11 +61,20 @@ import {
   type ChatMessageView,
   type MessageMedia,
 } from '../utils/chatMessages';
-import { useWebSocket } from '../hooks/useWebSocket';
+import { useWebSocket, type ChatUpdateEvent } from '../hooks/useWebSocket';
+import { useMessageAlerts } from '../hooks/useMessageAlerts';
+import {
+  CHAT_FLAGS_CHANNEL,
+  alertContent,
+  chatFlagsChange,
+  readChatFlagsChange,
+  shouldAlert,
+  waitAtMost,
+} from '../utils/messageAlerts';
 import { createSessionFeedState, noteSessionFeedError, subscribeSessionFeed } from '../utils/sessionFeedSubscription';
 import { useDocumentTitle } from '../hooks/useDocumentTitle';
 import { useToastActions } from '../hooks/useToast';
-import { useRole } from '../hooks/useRole';
+import { useDeniedPermissions, useRole } from '../hooks/useRole';
 import { GlobalSearch } from '../components/GlobalSearch';
 import { RoomSearch, type DayJump } from '../components/chats/RoomSearch';
 import {
@@ -152,6 +161,24 @@ const LID_LOOKUP_GAP_MS = 1000;
 // Longest one background chat-list walk may take before it is abandoned. A walk is a dozen small requests, and
 // the gateway answers a stalled engine at 180 s, so this is far above a healthy walk and below that.
 const BACKGROUND_RELOAD_DEADLINE_MS = 120_000;
+// How long an alert for a chat its list does not have yet waits for that list to be reloaded.
+const ALERT_LIST_WAIT_MS = 8_000;
+// How long a chat list is trusted for an alert's mute and archive. A change made on the phone, through the API or by
+// another browser arrives as `chat.update`; an older list is still loaded again before a message is judged by it, for
+// a change missed while the connection was down.
+const ALERT_LIST_MAX_AGE_MS = 60_000;
+// The rooms the session on screen is joined to, and the part of them a session alerting off screen keeps.
+const SESSION_EVENTS = [
+  'message.received',
+  'message.sent',
+  'message.ack',
+  'message.reaction',
+  'message.revoked',
+  'message.edited',
+  'status.received',
+  'chat.update',
+];
+const ALERT_EVENTS = ['message.received', 'message.revoked', 'chat.update'];
 
 // The image the media viewer shows: its key in the thread, and when its row was made (see `lightbox` below).
 type ViewedImage = { key: string; createdAt: string };
@@ -215,6 +242,13 @@ export function Chats() {
   useDocumentTitle(t('nav.chats'));
   const { error: showErrorToast, warning: showWarningToast, success: showSuccessToast } = useToastActions();
   const { canWrite, engineType } = useRole();
+  // What the key's blocklist leaves of the page's own reads and writes. Marking a chat read is a chats:manage write, so a
+  // key blocked from it is sent no read and keeps the counts the gateway holds, as a read-only key does.
+  const deniedPermissions = useDeniedPermissions();
+  const canMarkRead = canWrite && !deniedPermissions.includes('chats:manage');
+  const canReadContacts = !deniedPermissions.includes('contacts:read');
+  // GET /search needs the operator role and search:read.
+  const canSearch = canWrite && !deniedPermissions.includes('search:read');
 
   // Sessions list & active session
   // Every listed session, ready or not: the switcher shows the others with their state.
@@ -233,6 +267,7 @@ export function Chats() {
     () => listedSessions.filter(s => s.status === 'ready' || s.id === selectedSessionId),
     [listedSessions, selectedSessionId],
   );
+  const listedSessionIds = listedSessions.map(session => session.id).join(',');
   // The session on screen, for requests that answer later to check they still belong to it (synced below, with the
   // socket's refs).
   const selectedSessionRef = useRef(selectedSessionId);
@@ -330,10 +365,16 @@ export function Chats() {
   // both, so the query is gated off entirely (never fired) rather than left to fail per-request.
   // The engine comes from the sign-in validate response, which every role can read.
   const channelsSupported = engineType === 'whatsapp-web.js';
+  // A key blocked from channels:read or status:read is not offered that tab (see ChatSidebar); a search hit can still
+  // switch to it, so the reads are gated here as well.
   const channelsQuery = useQuery({
     queryKey: ['channels', selectedSessionId],
     queryFn: () => sessionApi.getSubscribedChannels(selectedSessionId!),
-    enabled: Boolean(selectedSessionId) && channelsSupported && activeTab === 'channels',
+    enabled:
+      Boolean(selectedSessionId) &&
+      channelsSupported &&
+      activeTab === 'channels' &&
+      !deniedPermissions.includes('channels:read'),
   });
   const channelMessages = useChannelMessages(selectedSessionId, activeChannel?.id ?? null);
   const visibleChannelMessages = useMemo(
@@ -344,7 +385,10 @@ export function Chats() {
   // Status tab: both engines expose stored status content, so this query isn't engine-gated (unlike
   // channelsQuery above) — but it is tab-gated the same way, so selecting a session on another tab
   // doesn't fire a background /status fetch nobody is looking at.
-  const statusesQuery = useContactStatuses(selectedSessionId, activeTab === 'status');
+  const statusesQuery = useContactStatuses(
+    selectedSessionId,
+    activeTab === 'status' && !deniedPermissions.includes('status:read'),
+  );
 
   // A channel feed opens at its newest post, mirroring the chat room's initial scroll. The pane is
   // also keyed by channel id, so switching channels remounts the feed instead of reusing the DOM
@@ -645,6 +689,8 @@ export function Chats() {
   // left a burst of realtime refetches with no list at all, each miss firing the next refetch.
   // A realtime refetch runs in the background, keeping the current list on screen.
   const chatsLoadsRef = useRef(new Set<AbortController>());
+  // When the list each session holds was asked for (the list on screen, or one kept for alerts), by the browser clock.
+  const listLoadedAtRef = useRef(new Map<string, number>());
   const chatsRequestRef = useRef(0);
   const chatsAppliedRef = useRef(0);
   const chatsSessionRef = useRef('');
@@ -661,6 +707,25 @@ export function Chats() {
     const held = patchedRowsRef.current.get(chatId);
     patchedRowsRef.current.set(chatId, { request: chatsRequestRef.current, patch: { ...held?.patch, ...patch } });
   }, []);
+  // A change to a chat's row, in the list the page holds for its session: the one on screen, or one kept for alerts.
+  const applyChatPatch = useCallback(
+    (sessionId: string, chatId: string, patch: Partial<Chat>) => {
+      if (sessionId !== selectedSessionRef.current) {
+        const lists = chatsBySessionRef.current;
+        const list = lists.get(sessionId);
+        if (list)
+          lists.set(
+            sessionId,
+            list.map(c => (c.id === chatId ? { ...c, ...patch } : c)),
+          );
+        return;
+      }
+      rememberPatch(chatId, patch);
+      setChats(prev => prev.map(c => (c.id === chatId ? { ...c, ...patch } : c)));
+      setActiveChat(prev => (prev?.id === chatId ? { ...prev, ...patch } : prev));
+    },
+    [rememberPatch],
+  );
   // A chat the page deleted, with the newest request number out then. A list asked for at or before that still
   // holds the chat and would bring it back; one asked for after it is as good as the engine's own answer.
   const deletedRowsRef = useRef(new Map<string, number>());
@@ -697,6 +762,7 @@ export function Chats() {
       else signal?.addEventListener('abort', abortWithCaller, { once: true });
       chatsLoadsRef.current.add(controller);
       const request = ++chatsRequestRef.current;
+      const askedAt = Date.now();
       chatsSessionRef.current = sessionId;
       const stale = () =>
         controller.signal.aborted || sessionId !== chatsSessionRef.current || request < chatsAppliedRef.current;
@@ -711,6 +777,7 @@ export function Chats() {
         const data = await sessionApi.getChats(sessionId, controller.signal);
         if (stale()) return overtaken();
         chatsAppliedRef.current = request;
+        listLoadedAtRef.current.set(sessionId, askedAt);
         setChatsFailure(null);
         // A live frame can move a row past the snapshot a background refetch was built from while it is
         // out. That row is kept, or its preview and unread badge would roll back until the next message.
@@ -918,15 +985,15 @@ export function Chats() {
     [markReadCoalescer],
   );
 
-  // Marking a chat read is an operator write; a read-only key would only collect 403 toasts.
-  // A session switch rebuilds the coalescer for the new session, and until that session's list is on
+  // Marking a chat read is an operator write (chats:manage); a read-only key, or one blocked from it, would only collect
+  // 403 toasts. A session switch rebuilds the coalescer for the new session, and until that session's list is on
   // screen the list is still the previous account's, so nothing is marked read.
   const markChatRead = useCallback(
     (chatId: string) => {
       if (keptUnread.has(readKey(selectedSessionId, chatId))) return;
-      if (canWrite && listedSessionRef.current === selectedSessionId) markReadCoalescer.call(chatId);
+      if (canMarkRead && listedSessionRef.current === selectedSessionId) markReadCoalescer.call(chatId);
     },
-    [markReadCoalescer, canWrite, selectedSessionId, keptUnread],
+    [markReadCoalescer, canMarkRead, selectedSessionId, keptUnread],
   );
 
   // 3. WebSocket integration for real-time messages
@@ -935,6 +1002,16 @@ export function Chats() {
   const chatsRef = useRef(chats);
   // The session whose rows chatsRef holds: listedSessionRef moves as soon as a list answers, a render before the rows do.
   const chatsOwnerRef = useRef('');
+  // A chat list per session for the alerts of a session not on screen (mute, archive, title): the list on screen is
+  // handed over as it changes, unless it failed to load, and the others are loaded by the alerts themselves.
+  const chatsBySessionRef = useRef(new Map<string, Chat[]>());
+  // The sessions alerting while another is on screen, each joined to its alert rooms.
+  const alertRoomsRef = useRef(new Set<string>());
+  const handedOverRef = useRef<Chat[] | null>(null);
+  // Alerts that wait for the list on screen to be reloaded go on once that list has committed.
+  const commitWaitersRef = useRef<Array<() => void>>([]);
+  // A render asked for by such an alert: a reload that failed, or that a newer list overtook, commits nothing itself.
+  const [, requestCommit] = useReducer((renders: number) => renders + 1, 0);
   const activeChatIdRef = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     chatsRef.current = chats;
@@ -943,6 +1020,17 @@ export function Chats() {
     selectedSessionRef.current = selectedSessionId;
     shown.clear();
     if (activeChat) shown.set(selectedSessionId, activeChat.id);
+    // Rows a switch leaves on screen until the next list lands are another session's by then, so the list is handed
+    // over only while it is the selected session's own, and only when it changed: a render must not undo a change made
+    // since to the list kept for a session left. Besides it, only the sessions alerting off screen keep a list.
+    if (chats !== handedOverRef.current && listedSession === selectedSessionId) {
+      handedOverRef.current = chats;
+      const lists = chatsBySessionRef.current;
+      for (const id of lists.keys()) if (id !== listedSession && !alertRoomsRef.current.has(id)) lists.delete(id);
+      if (listedSession && chatsFailure === null) lists.set(listedSession, chats);
+      else if (listedSession) lists.delete(listedSession);
+    }
+    for (const done of commitWaitersRef.current.splice(0)) done();
   });
   // A request that settles after the page is left no longer finds the chat open, so its follow-ups
   // (the reconnect mark-as-read) do nothing.
@@ -957,10 +1045,10 @@ export function Chats() {
   // acknowledged the read the row of the chat still open is zeroed through the remembered patches, which keep the
   // zero over such a list. A chat that was left in the meantime keeps whatever count it has gathered since.
   useEffect(() => {
-    if (readAck && canWrite && readAck.sessionId === selectedSessionId && readAck.chatId === activeChat?.id) {
+    if (readAck && canMarkRead && readAck.sessionId === selectedSessionId && readAck.chatId === activeChat?.id) {
       markRowRead(readAck.chatId);
     }
-  }, [readAck, canWrite, selectedSessionId, activeChat?.id, markRowRead]);
+  }, [readAck, canMarkRead, selectedSessionId, activeChat?.id, markRowRead]);
 
   // The read withheld from a hidden tab is sent when the tab is visible again, if its chat is still the open one.
   useEffect(() => {
@@ -973,16 +1061,133 @@ export function Chats() {
       markChatRead(open);
       // The messages that came while the tab was hidden are counted unread by any list reloaded meanwhile, and
       // are read now: the row says so, as it does when the chat is opened.
-      if (canWrite) markRowRead(open);
+      if (canMarkRead) markRowRead(open);
     };
     document.addEventListener('visibilitychange', sendWithheldRead);
     return () => document.removeEventListener('visibilitychange', sendWithheldRead);
-  }, [selectedSessionId, markChatRead, markRowRead, canWrite, withheldReads]);
+  }, [selectedSessionId, markChatRead, markRowRead, canMarkRead, withheldReads]);
+
+  // A notification's click opens its message the way a search hit does (handleSearchHit, below): in the session it
+  // came from, switching to it when another is on screen.
+  const openAlertRef = useRef<(sessionId: string, chatId: string, messageId: string) => void>(() => undefined);
+  const openAlert = useCallback(
+    (sessionId: string, chatId: string, messageId: string) => openAlertRef.current(sessionId, chatId, messageId),
+    [],
+  );
+  const messageAlerts = useMessageAlerts(selectedSessionId, activeChat?.id, openAlert);
+  const { alert: alertMessage, isEnabled: isAlertsOn, withdraw: withdrawAlert } = messageAlerts;
+  // A key that cannot read events or messages gets no message frames, so it has no alerts and no bell.
+  const alertsAvailable = !deniedPermissions.includes('events:read') && !deniedPermissions.includes('messages:read');
+  const isAlertEnabled = useCallback((id: string) => alertsAvailable && isAlertsOn(id), [alertsAvailable, isAlertsOn]);
+  // Whether a session left now stays joined for its alerts, as the alert rooms effect decides, for the cleanup of the
+  // session's own rooms, which runs before that effect.
+  const keepsAlertRoomsRef = useRef<(id: string) => boolean>(() => false);
+  useLayoutEffect(() => {
+    keepsAlertRoomsRef.current = id =>
+      isAlertEnabled(id) && listedSessionsRef.current.some(session => session.id === id);
+  });
+
+  // The chat lists of the sessions alerting while another is on screen, reloaded one walk at a time per session, each
+  // abandoned at the deadline and all when the page is left.
+  const alertListLoadsRef = useRef(new Set<AbortController>());
+  const alertListReloadsRef = useRef(new Map<string, ReloadCoalescer>());
+  const reloadAlertList = useCallback((sessionId: string): Promise<boolean> => {
+    let reload = alertListReloadsRef.current.get(sessionId);
+    if (!reload) {
+      reload = createReloadCoalescer(
+        async deadline => {
+          const controller = new AbortController();
+          deadline.addEventListener('abort', () => controller.abort(), { once: true });
+          alertListLoadsRef.current.add(controller);
+          const lists = chatsBySessionRef.current;
+          const held = lists.get(sessionId);
+          const askedAt = Date.now();
+          try {
+            const rows = await sessionApi.getChats(sessionId, controller.signal);
+            // A session no longer alerting off screen keeps no list, and one handed over or changed while this walk was
+            // out (a visit, a mute or archive here or in another tab) is newer than what the walk read.
+            if (alertRoomsRef.current.has(sessionId) && lists.get(sessionId) === held) {
+              lists.set(sessionId, rows);
+              listLoadedAtRef.current.set(sessionId, askedAt);
+            }
+            return true;
+          } catch {
+            return false;
+          } finally {
+            alertListLoadsRef.current.delete(controller);
+          }
+        },
+        { deadlineMs: BACKGROUND_RELOAD_DEADLINE_MS },
+      );
+      alertListReloadsRef.current.set(sessionId, reload);
+    }
+    return reload.run();
+  }, []);
+  useEffect(() => {
+    const loads = alertListLoadsRef.current;
+    const reloads = alertListReloadsRef.current;
+    return () => {
+      for (const reload of reloads.values()) reload.cancel();
+      for (const load of loads) load.abort();
+    };
+  }, []);
+
+  // Announces a new message when its session has alerts on. Mute, archive and title come from the session's chat list;
+  // a chat the list does not have yet, or a list older than ALERT_LIST_MAX_AGE_MS, waits, at most ALERT_LIST_WAIT_MS,
+  // for the list to be reloaded (`onScreenReload` is the reload the list on screen already runs for it).
+  const announceMessage = useCallback(
+    (event: { sessionId: string; timestamp?: string }, msg: IncomingWsMessage, onScreenReload?: Promise<boolean>) => {
+      const { sessionId } = event;
+      if (!isAlertEnabled(sessionId)) return;
+      // The gateway dates the frame, so a browser clock that is off does not make a fresh message late, or an old one fresh.
+      const now = Date.parse(event.timestamp ?? '') || Date.now();
+      // The rows on screen while they are the selected session's own, else the list kept for the session.
+      const listedChat = () =>
+        (sessionId === selectedSessionRef.current && chatsOwnerRef.current === sessionId
+          ? chatsRef.current
+          : chatsBySessionRef.current.get(sessionId)
+        )?.find(c => c.id === msg.chatId);
+      const judge = (chat: Chat | undefined) => {
+        const attended = document.visibilityState === 'visible' && document.hasFocus();
+        const openChatId = sessionId === selectedSessionRef.current ? activeChatIdRef.current : undefined;
+        if (!shouldAlert(msg, { chat, openChatId, attended, now })) return;
+        alertMessage({
+          sessionId,
+          messageId: msg.id,
+          chatId: msg.chatId,
+          ...alertContent(msg, chat, type =>
+            t(`chats.messageType.${type}`, { defaultValue: t('chats.messageType.unknown') }),
+          ),
+        });
+      };
+      const chat = listedChat();
+      const fresh = Date.now() - (listLoadedAtRef.current.get(sessionId) ?? 0) < ALERT_LIST_MAX_AGE_MS;
+      // A message that is not announced whatever its chat (an own one, a deleted one, a call, a status, a late one)
+      // waits for no list.
+      if ((chat && fresh) || !shouldAlert(msg, { attended: false, now })) {
+        judge(chat);
+        return;
+      }
+      const screenReload =
+        onScreenReload ?? (sessionId === selectedSessionRef.current ? reloadChatsInBackground(sessionId) : undefined);
+      // The list on screen is read once the reload has committed. A reload that failed, or that a newer list overtook,
+      // commits nothing itself, so a render is asked for rather than waiting out the limit.
+      const reloaded: Promise<unknown> = screenReload
+        ? screenReload.then(
+            () =>
+              new Promise<void>(done => {
+                commitWaitersRef.current.push(done);
+                requestCommit();
+              }),
+          )
+        : reloadAlertList(sessionId);
+      void waitAtMost(reloaded, ALERT_LIST_WAIT_MS).then(() => judge(listedChat()));
+    },
+    [isAlertEnabled, alertMessage, reloadAlertList, reloadChatsInBackground, t],
+  );
 
   const handleIncomingMessage = useCallback(
-    (event: { sessionId: string; message: Record<string, unknown> }) => {
-      if (event.sessionId !== selectedSessionId) return;
-
+    (event: { sessionId: string; message: Record<string, unknown>; timestamp?: string }) => {
       const newMsg = event.message as unknown as IncomingWsMessage;
       if (
         hasCachedSessionMessage(
@@ -991,6 +1196,11 @@ export function Chats() {
           m => m.chatId === newMsg.chatId && byMessageId(newMsg.id)(m) && m.type === 'revoked',
         )
       ) {
+        return;
+      }
+
+      if (event.sessionId !== selectedSessionId) {
+        announceMessage(event, newMsg);
         return;
       }
 
@@ -1040,7 +1250,7 @@ export function Chats() {
       // sidebar does not list never appeared.
       const listOptions = {
         // Only a chat this key marks read is exempt from the unread count (see markChatRead).
-        activeChatId: canWrite ? activeChat?.id : undefined,
+        activeChatId: canMarkRead ? activeChat?.id : undefined,
         // A location message's body is the (multi-KB) base64 map thumbnail; show a label instead.
         locationLabel: `📍 ${t('chats.media.location')}`,
         // A contact message's body is the raw vCard; show a short label instead.
@@ -1049,20 +1259,19 @@ export function Chats() {
       liveRowsRef.current.set(newMsg.chatId, chatsRequestRef.current);
       const { needsSidebarRefetch } = applyIncomingToChatList(chatsRef.current, newMsg, listOptions);
       setChats(prevChats => applyIncomingToChatList(prevChats, newMsg, listOptions).chats);
-      if (needsSidebarRefetch) {
-        void reloadChatsInBackground(selectedSessionId);
-      }
+      announceMessage(event, newMsg, needsSidebarRefetch ? reloadChatsInBackground(selectedSessionId) : undefined);
     },
     [
       selectedSessionId,
       activeChat,
-      canWrite,
+      canMarkRead,
       reloadChatsInBackground,
       markChatRead,
       appendMessage,
       onMessageAppended,
       queryClient,
       t,
+      announceMessage,
     ],
   );
 
@@ -1117,6 +1326,8 @@ export function Chats() {
 
   const handleIncomingMessageRevoked = useCallback(
     (event: { sessionId: string; id: string; revokedId?: string; chatId: string; type: string }) => {
+      // A message deleted for everyone takes its notification back, in any session.
+      withdrawAlert(event.sessionId, [event.revokedId, event.id]);
       if (event.sessionId !== selectedSessionId) return;
 
       // Walk every cached chat under this session, find the deleted message and zero it — the
@@ -1154,7 +1365,7 @@ export function Chats() {
         void reloadChatsInBackground(selectedSessionId);
       }
     },
-    [selectedSessionId, queryClient, reloadChatsInBackground],
+    [selectedSessionId, queryClient, reloadChatsInBackground, withdrawAlert],
   );
 
   const handleIncomingMessageEdited = useCallback(
@@ -1257,9 +1468,33 @@ export function Chats() {
     [relistSessions],
   );
   // Only the '*' refusal is kept: frames handled before a render keep the last, and another error must not hide it.
-  const handleServerError = useCallback((frame: { code: string }) => {
-    if (frame.code === 'FORBIDDEN_SESSION') setSessionFeedError(frame.code);
-  }, []);
+  // A chat-restricted key needs a room per chat for every event it follows, and a connection holds at most 4096: a
+  // subscribe refused for that is said once per connection, since no retry can fit it.
+  const tooManyNotedRef = useRef(false);
+  const handleServerError = useCallback(
+    (frame: { code: string }) => {
+      if (frame.code === 'FORBIDDEN_SESSION') setSessionFeedError(frame.code);
+      if (frame.code === 'TOO_MANY_SUBSCRIPTIONS' && !tooManyNotedRef.current) {
+        tooManyNotedRef.current = true;
+        showWarningToast(t('chats.tooManySubscriptions'));
+      }
+    },
+    [showWarningToast, t],
+  );
+
+  // A chat muted, unmuted, archived or unarchived anywhere changes the list that holds it at once. A list that holds no
+  // chat under that id is loaded again before a message is judged by it.
+  const handleChatUpdate = useCallback(
+    ({ sessionId, chatId, muted, muteExpiration, archived }: ChatUpdateEvent) => {
+      const list =
+        sessionId === selectedSessionRef.current && chatsOwnerRef.current === sessionId
+          ? chatsRef.current
+          : chatsBySessionRef.current.get(sessionId);
+      if (!list?.some(chat => chat.id === chatId)) listLoadedAtRef.current.delete(sessionId);
+      applyChatPatch(sessionId, chatId, { muted, muteExpiration, archived });
+    },
+    [applyChatPatch],
+  );
 
   // The events object must be referentially stable: useWebSocket re-registers its socket handler
   // on every identity change, so an inline literal would tear down and re-attach per render.
@@ -1273,6 +1508,7 @@ export function Chats() {
       onMessageRevoked: handleIncomingMessageRevoked,
       onMessageEdited: handleIncomingMessageEdited,
       onStatusReceived: handleStatusReceived,
+      onChatUpdate: handleChatUpdate,
     }),
     [
       handleSessionStatus,
@@ -1283,6 +1519,7 @@ export function Chats() {
       handleIncomingMessageRevoked,
       handleIncomingMessageEdited,
       handleStatusReceived,
+      handleChatUpdate,
     ],
   );
   const { isConnected, connectionFailed, reconnect, subscribe, unsubscribe, rejoins } = useWebSocket(wsEvents);
@@ -1301,10 +1538,10 @@ export function Chats() {
   // Join the feed on connect and for every listed session. A reconnect lands on a fresh socket, and a
   // session switch leaves every room of the session left behind, its feed room included, so both make the
   // listed sessions subscribable again.
-  const listedSessionIds = listedSessions.map(session => session.id).join(',');
   useEffect(() => {
     if (!isConnected) {
       sessionFeedRef.current.subscribedIds.clear();
+      tooManyNotedRef.current = false;
       return;
     }
     subscribeSessionFeed({ subscribe }, sessionFeedRef.current, listedSessionIds ? listedSessionIds.split(',') : []);
@@ -1348,7 +1585,7 @@ export function Chats() {
       // another reload is already out, this call is answered by the trailing one, which starts after the
       // gap. A refetch that failed, or a session switch, sends nothing; a chat the user left keeps its
       // count.
-      const readChatId = canWrite ? activeChatId : undefined;
+      const readChatId = canMarkRead ? activeChatId : undefined;
       void reloadChatsInBackground(selectedSessionId).then(applied => {
         if (!applied || !readChatId || activeChatIdRef.current !== readChatId) return;
         markChatRead(readChatId);
@@ -1363,7 +1600,7 @@ export function Chats() {
     queryClient,
     reloadChatsInBackground,
     activeChatId,
-    canWrite,
+    canMarkRead,
     markChatRead,
     markRowRead,
     relistSessions,
@@ -1380,25 +1617,69 @@ export function Chats() {
   useEffect(() => {
     if (selectedSessionId && isConnected) {
       const sessionFeed = sessionFeedRef.current;
-      subscribe(selectedSessionId, [
-        'message.received',
-        'message.sent',
-        'message.ack',
-        'message.reaction',
-        'message.revoked',
-        'message.edited',
-        'status.received',
-      ]);
+      subscribe(selectedSessionId, SESSION_EVENTS);
       // Events sent while the socket was down were not delivered: after a reconnect, a cached thread
       // may miss some. Mark them stale the same way.
       void queryClient.invalidateQueries({ queryKey: ['messages', selectedSessionId] });
       return () => {
+        // A session that stays on for alerts keeps the rooms they use (the effect below joins them again, which changes
+        // nothing): leaving all of them would miss what it receives until that join is checked and done.
+        if (keepsAlertRoomsRef.current(selectedSessionId)) {
+          unsubscribe(
+            selectedSessionId,
+            SESSION_EVENTS.filter(event => !ALERT_EVENTS.includes(event)),
+          );
+          return;
+        }
         unsubscribe(selectedSessionId);
         // Leaving the session's rooms leaves its feed room too, so the feed effect joins it again.
         sessionFeed.subscribedIds.delete(selectedSessionId);
       };
     }
   }, [selectedSessionId, isConnected, subscribe, unsubscribe, queryClient]);
+
+  // A session with alerts on that is not on screen is joined for its new and deleted messages. Only a change joins or
+  // leaves a room, so a switch or a bell press does not churn the others. Unsubscribing the session just left (above)
+  // is followed by this join when that session stays on. Leaving a session's rooms leaves its status feed too, which a
+  // key following each session on its own joins again here.
+  useEffect(() => {
+    const joined = alertRoomsRef.current;
+    if (!isConnected) {
+      joined.clear();
+      return;
+    }
+    const listed = listedSessionIds ? listedSessionIds.split(',') : [];
+    const wanted = new Set(listed.filter(id => id !== selectedSessionId && isAlertEnabled(id)));
+    const feed = sessionFeedRef.current;
+    for (const id of joined) {
+      if (wanted.has(id)) continue;
+      joined.delete(id);
+      // A reload not started yet would only be dropped.
+      alertListReloadsRef.current.get(id)?.cancel();
+      // The session now on screen keeps its rooms, joined in full by the effect above.
+      if (id === selectedSessionId) continue;
+      chatsBySessionRef.current.delete(id);
+      unsubscribe(id);
+      feed.subscribedIds.delete(id);
+      if (feed.scope === 'per-session' && listed.includes(id)) subscribeSessionFeed({ subscribe }, feed, [id]);
+    }
+    for (const id of wanted) {
+      if (joined.has(id)) continue;
+      joined.add(id);
+      subscribe(id, ALERT_EVENTS);
+      // The list just on screen is that session's own; one kept from an earlier visit may be stale, so it is loaded.
+      if (id !== chatsOwnerRef.current || !chatsBySessionRef.current.has(id)) void reloadAlertList(id);
+    }
+  }, [
+    isConnected,
+    selectedSessionId,
+    listedSessionIds,
+    isAlertEnabled,
+    messageAlerts.enabledKey,
+    subscribe,
+    unsubscribe,
+    reloadAlertList,
+  ]);
 
   // 4. Message history is fetched by useChatMessages (React Query). The active-chat side effects
   // (mark-as-read + clear sidebar unread badge) live in a small effect below.
@@ -1508,15 +1789,15 @@ export function Chats() {
     // Opening a chat is what reads it again after Mark as unread.
     keptUnread.delete(readKey(selectedSessionId, activeChat.id));
     markChatRead(activeChat.id);
-    // A read-only key sends no mark-as-read, so the chat stays unread on the gateway; clearing the
-    // badge here would only have the next chat-list load bring it back.
-    if (canWrite) {
+    // A key that cannot mark it read sends no mark-as-read, so the chat stays unread on the gateway;
+    // clearing the badge here would only have the next chat-list load bring it back.
+    if (canMarkRead) {
       const unread = chatsRef.current.find(c => c.id === activeChat.id)?.unreadCount ?? 0;
       unreadAtOpen.set(readKey(selectedSessionId, activeChat.id), unread);
       markRowRead(activeChat.id);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeChat?.id, markChatRead, canWrite]);
+  }, [activeChat?.id, markChatRead, canMarkRead]);
 
   // The rows of the chats whose read fell due after they were left with their thread unseen come back unread: nobody
   // saw what they hold. The ones of another session are left to its own list, which asks the gateway.
@@ -1533,7 +1814,7 @@ export function Chats() {
   // brings its badge back, and the read that was withheld while it loaded goes out, with the badge cleared again, once a
   // later load of the thread succeeds. A refresh that fails after the thread showed leaves what was read as it is.
   useEffect(() => {
-    if (!activeChat || !canWrite || loadingMessages) return;
+    if (!activeChat || !canMarkRead || loadingMessages) return;
     const key = readKey(selectedSessionId, activeChat.id);
     if (messagesError && threadUnseen(queryClient, selectedSessionId, activeChat.id)) {
       const opened = unreadAtOpen.get(key) ?? 0;
@@ -1544,7 +1825,7 @@ export function Chats() {
     markChatRead(activeChat.id);
     markRowRead(activeChat.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeChat?.id, loadingMessages, messagesError, canWrite]);
+  }, [activeChat?.id, loadingMessages, messagesError, canMarkRead]);
 
   // On Baileys a read names the incoming messages of the thread. The read of an opened chat waits for its thread
   // (see threadUnseen), so it names what the thread holds; once the thread is there the chat is read again, which the
@@ -1573,6 +1854,8 @@ export function Chats() {
       if (!isCurrent()) return null;
       const spelled = chatsRef.current.find(c => contactKey(c.id) === contactKey(phoneId));
       if (spelled) return spelled.id;
+      // The phone behind a privacy id is a contacts:read lookup, which a key blocked from it would be refused.
+      if (!canReadContacts) return null;
       const phone = phoneId.split('@')[0].replace(/\D/g, '');
       const privacyChats = chatsRef.current
         .filter(c => c.kind === 'individual' && c.id.endsWith('@lid'))
@@ -1597,7 +1880,7 @@ export function Chats() {
       }
       return null;
     },
-    [queryClient],
+    [queryClient, canReadContacts],
   );
 
   // --- Global search: jump to a hit's chat (and best-effort scroll to the message) ---
@@ -1707,7 +1990,7 @@ export function Chats() {
   };
 
   const handleSearchHit = useCallback(
-    async (hit: SearchHit) => {
+    async (hit: Pick<SearchHit, 'sessionId' | 'chatId' | 'waMessageId'>) => {
       // A newer hit, another session or another chat chosen while the session list is read takes over from this click.
       const click = {};
       hitClickRef.current = click;
@@ -1789,6 +2072,9 @@ export function Chats() {
       openHitChat,
     ],
   );
+  useLayoutEffect(() => {
+    openAlertRef.current = (sessionId, chatId, waMessageId) => void handleSearchHit({ sessionId, chatId, waMessageId });
+  });
 
   // After a session switch the chats list reloads — pick up the pending chat once it appears.
   // While the switch's list is loading, `chats` still holds the previous session's list, which can
@@ -1889,10 +2175,14 @@ export function Chats() {
   // display name: Baileys names an unsaved contact by its bare push name too. Undefined until it loads.
   // Reading it walks every contact, and the engine answers each page from all of them, so it is read only when
   // something needs it: the Unknown filter, or a chat menu (its Save or Rename entry, and the dialog behind it).
+  // A key blocked from contacts:read is not offered the Unknown filter (see ChatSidebar), and its menus read nothing.
   const contactsQuery = useQuery({
     queryKey: ['contacts', selectedSessionId],
     queryFn: () => contactApi.list(selectedSessionId),
-    enabled: Boolean(selectedSessionId) && (menuOpenedFor === selectedSessionId || chatFilter === 'unknown'),
+    enabled:
+      canReadContacts &&
+      Boolean(selectedSessionId) &&
+      (menuOpenedFor === selectedSessionId || chatFilter === 'unknown'),
     staleTime: 5 * 60 * 1000,
     // contactApi.list already retried a throttled page; another attempt would walk every page again.
     retry: false,
@@ -1994,11 +2284,34 @@ export function Chats() {
   const failWith = (key: string) => (err: unknown) =>
     showErrorToast(t(key), err instanceof Error ? err.message : undefined);
 
+  // A change to a chat reaches the rows on screen when its session is selected, else the list kept for that session's
+  // alerts: a mute or archive that answers after a switch must still silence the chat.
+  // Mute and archive decide the alerts of every tab of this browser, so a change made here is told to the others, and
+  // one made in another reaches this tab's lists.
+  const chatFlagsRef = useRef<BroadcastChannel | null>(null);
+  useEffect(() => {
+    if (typeof BroadcastChannel !== 'function') return;
+    let channel: BroadcastChannel;
+    try {
+      channel = new BroadcastChannel(CHAT_FLAGS_CHANNEL);
+    } catch {
+      return;
+    }
+    channel.onmessage = event => {
+      const change = readChatFlagsChange(event.data);
+      if (change) applyChatPatch(change.sessionId, change.chatId, change.patch);
+    };
+    chatFlagsRef.current = channel;
+    return () => {
+      chatFlagsRef.current = null;
+      channel.close();
+    };
+  }, [applyChatPatch]);
+
   const patchChat = (sessionId: string, chatId: string, patch: Partial<Chat>) => {
-    if (!stillOn(sessionId)) return;
-    rememberPatch(chatId, patch);
-    setChats(prev => prev.map(c => (c.id === chatId ? { ...c, ...patch } : c)));
-    setActiveChat(prev => (prev?.id === chatId ? { ...prev, ...patch } : prev));
+    applyChatPatch(sessionId, chatId, patch);
+    const change = chatFlagsChange(sessionId, chatId, patch);
+    if (change) chatFlagsRef.current?.postMessage(change);
   };
 
   const handleMarkUnread = async (chat: Chat) => {
@@ -2019,11 +2332,12 @@ export function Chats() {
     }
   };
 
-  // The blocklist decides whether a 1:1 chat offers Block or Unblock. Only a key that can act on it reads it.
+  // The blocklist decides whether a 1:1 chat offers Block or Unblock. Only a key that can act on it, and may read
+  // contacts, reads it.
   const blockedQuery = useQuery({
     queryKey: ['contacts-blocked', selectedSessionId],
     queryFn: () => contactApi.listBlocked(selectedSessionId),
-    enabled: Boolean(selectedSessionId) && canWrite,
+    enabled: Boolean(selectedSessionId) && canWrite && canReadContacts,
     staleTime: 60_000,
     retry: false,
   });
@@ -2371,7 +2685,8 @@ export function Chats() {
       {/* The page header gave way to the full-height layout; its title stays for screen readers. */}
       <h1 className="visually-hidden">{t('nav.chats')}</h1>
       {/* Real-time connection permanently dropped — let the user re-establish it instead of
-          silently showing stale chats. */}
+          silently showing stale chats. A key that blocks events:read gets no connection at all, and
+          its Refresh reads again what the page holds. */}
       {connectionFailed && (
         <div className="chats-reconnect-banner" role="alert">
           <AlertCircle size={16} />
@@ -2438,7 +2753,10 @@ export function Chats() {
             onComposeStatus={() => setComposeOpen(true)}
             formatChatTime={formatChatTime}
             messageSearch={
-              canWrite ? <GlobalSearch currentSessionId={selectedSessionId} onHit={handleSearchHit} /> : null
+              canSearch ? <GlobalSearch currentSessionId={selectedSessionId} onHit={handleSearchHit} /> : null
+            }
+            messageAlerts={
+              alertsAvailable ? { enabled: messageAlerts.enabled, onToggle: messageAlerts.toggle } : undefined
             }
             onNewChat={canWrite ? () => setShowNewChat(true) : undefined}
             newChatPanel={
@@ -2538,9 +2856,9 @@ export function Chats() {
                       </button>
 
                       <div className="room-header-actions">
-                        {/* GET /search needs the operator role, so a read-only key is not offered it, as with the
-                            sidebar's message search. */}
-                        {canWrite && (
+                        {/* GET /search needs the operator role and search:read, so a key without them is not
+                            offered it, as with the sidebar's message search. */}
+                        {canSearch && (
                           <button
                             ref={roomSearchButtonRef}
                             type="button"
